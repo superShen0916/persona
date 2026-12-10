@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -367,5 +368,61 @@ func TestTraexSkillCatalogUsesItsAppServer(t *testing.T) {
 	})
 	if err != nil || !catalog.Complete || len(catalog.Skills) != 1 || catalog.Skills[0].Name != "review" {
 		t.Fatalf("TRAE catalog: %+v %v", catalog, err)
+	}
+}
+
+func TestTraexSkillCatalogUsesTheUsersShellEnvironment(t *testing.T) {
+	if _, err := exec.LookPath("zsh"); err != nil {
+		t.Skip("no zsh")
+	}
+	home, personaShell := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/zsh")
+	t.Setenv("ZDOTDIR", personaShell)
+	t.Setenv("PERSONA_ASSISTANT", "0")
+	t.Setenv("PATH", "/usr/bin:/bin")
+	n := codexTestNode(t)
+	cwd, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill := filepath.Join(cwd, ".agents", "skills", "review", "SKILL.md")
+	writeFile(t, skill, "---\nname: review\ndescription: Review\n---\nInstructions\n")
+	appServer, envFile := filepath.Join(home, "traex-app-server"), filepath.Join(home, "traex-env")
+	result, err := json.Marshal(map[string]any{"data": []any{map[string]any{"cwd": cwd, "skills": []any{
+		map[string]any{"name": "review", "description": "Review", "path": skill, "scope": "user", "enabled": true},
+	}, "errors": []any{}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, appServer, `#!/bin/sh
+printf '%s\n%s\n' "${PERSONA_ASSISTANT-unset}" "${ZDOTDIR-unset}" > `+shellQuote(envFile)+`
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}' ;;
+    *'"method":"skills/list"'*) printf '%s\n' `+shellQuote(`{"jsonrpc":"2.0","id":3,"result":`+string(result)+`}`)+` ;;
+  esac
+done
+`)
+	if err := os.Chmod(appServer, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(home, ".zshrc"), "traex() { "+shellQuote(appServer)+` "$@"; }
+`)
+	// A shell-only ZDOTDIR does not define the user's launcher. Removing it
+	// lets the probe load ~/.zshrc just as the real assistant start does.
+	writeFile(t, filepath.Join(personaShell, ".zshrc"), "return 0\n")
+	var out codexSkillList
+	err = n.probeCodexSkills(t.Context(), traexAgent, cwd,
+		map[string]any{"cwds": []string{cwd}, "forceReload": true}, &out, traexAgent)
+	if err != nil || len(out.Data) != 1 || len(out.Data[0].Skills) != 1 {
+		t.Fatalf("TRAE catalog probe: %+v %v", out, err)
+	}
+	got, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "1\nunset\n" {
+		t.Fatalf("TRAE app-server environment = %q, want assistant identity and no Persona ZDOTDIR", got)
 	}
 }

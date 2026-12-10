@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/osproc"
 )
 
@@ -106,7 +107,14 @@ func (n *Node) probeCodexSkills(ctx context.Context, launcher, cwd string, param
 		}
 		cmd = shellCLICommand(ctx, shell, command, nil)
 	}
-	cmd.Dir, cmd.Env = cwd, os.Environ()
+	cmd.Dir = cwd
+	cmd.Env = os.Environ()
+	if traex {
+		// Match the real assistant start: the launcher sees the user's startup files,
+		// not Persona's shell-only ZDOTDIR, and gets the assistant environment.
+		cmd.Env = withoutEnv(cmd.Env, []string{"ZDOTDIR", "PERSONA_ASSISTANT"})
+		cmd.Env = identity.Environment(cmd.Env, "PERSONA_ASSISTANT=1")
+	}
 	cmd.SysProcAttr = osproc.SessionGroupAttr()
 	cmd.Cancel = func() error { return osproc.StopGroup(cmd.Process.Pid, true) }
 	cmd.WaitDelay = time.Second
