@@ -151,20 +151,22 @@ func traexNewWriterThread(ctx context.Context, db string, owners []string, start
 	if start.IsZero() || cwd == "" {
 		return ""
 	}
-	q := fmt.Sprintf(`SELECT id FROM threads
-		WHERE created_at_ms>%d AND archived=0
-		AND COALESCE(thread_source,'') <> 'subagent' AND source <> 'subagent'
-		AND cwd=%s`,
-		start.UnixMilli(), fmt.Sprintf("CAST(X'%x' AS TEXT)", cwd))
 	var ids []string
 	for _, id := range owners {
 		if validID(id) {
 			ids = append(ids, fmt.Sprintf("CAST(X'%x' AS TEXT)", id))
 		}
 	}
-	if len(ids) > 0 {
-		q += " AND id IN (" + strings.Join(ids, ",") + ")"
+	if len(ids) == 0 {
+		// Without an owner lock, a same-directory new row may belong to another
+		// terminal. Leave it to the PID-scoped TUI log check below.
+		return ""
 	}
+	q := fmt.Sprintf(`SELECT id FROM threads
+		WHERE created_at_ms>%d AND archived=0
+		AND COALESCE(thread_source,'') <> 'subagent' AND source <> 'subagent'
+		AND cwd=%s AND id IN (%s)`,
+		start.UnixMilli(), fmt.Sprintf("CAST(X'%x' AS TEXT)", cwd), strings.Join(ids, ","))
 	var rows []struct{ ID string }
 	if querySQLite(ctx, db, q, &rows) != nil || len(rows) != 1 {
 		return ""

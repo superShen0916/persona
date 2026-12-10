@@ -245,6 +245,37 @@ func TestTraexNewWriterThreadBeforeMetadataRow(t *testing.T) {
 	}
 }
 
+func TestTraexNewWriterThreadRequiresOwnerEvidence(t *testing.T) {
+	n, _, _ := herdrNode(t)
+	pid := os.Getpid()
+	start, ok := traexLogStart(pid)
+	if !ok {
+		t.Fatal("missing kernel process start")
+	}
+	const cwd = "/work/app"
+	created := start.Add(time.Second).UnixMilli()
+	writeCodexApp(t, n.traexHome(), cwd, codexAppSchema+fmt.Sprintf(`
+		INSERT INTO threads (id,rollout_path,created_at,updated_at,source,cwd,title,archived,updated_at_ms,name)
+		VALUES ('%[1]s','',%[2]d,%[2]d,'cli','%[3]s','another prompt',0,%[2]d,'another answer');
+		ALTER TABLE threads ADD COLUMN created_at_ms INTEGER;
+		ALTER TABLE threads ADD COLUMN thread_source TEXT;
+		UPDATE threads SET created_at_ms=%[2]d, thread_source='user';`,
+		threadMain, created, cwd))
+	traexHistoryRevisionSQL(t, codexAppDBPath(n.traexHome()), "ALTER TABLE threads ADD COLUMN history_mode TEXT DEFAULT 'paginated';")
+	writeCodexHistory(t, n.traexHome(), nil)
+	freshTraexLogs(t, n, "")
+	invalidateCodexPaginated(n.traexHome())
+	withProcessArgvStub(t, func(int) ([]string, error) { return []string{"traex"}, nil })
+	setLauncherList(t, []proto.Launcher{{Name: "traex", Agent: traexAgent, Source: "zshrc"}})
+
+	got := n.traexFreshThreadsWithOwners(t.Context(), []host.Agent{{
+		PaneID: "w4:pE", ForegroundPID: pid, ForegroundCwd: cwd, RawTitle: "another answer | app",
+	}}, nil, &traexHostEvidence{}, traexOwnerSet{})
+	if got["w4:pE"] != "" {
+		t.Fatalf("a same-directory row without owner evidence was bound: %q", got["w4:pE"])
+	}
+}
+
 func TestTraexFreshClaimsAcrossHosts(t *testing.T) {
 	n, _, _ := herdrNode(t)
 	fresh := host.Agent{Agent: traexAgent, PaneID: "w1:p1", AgentSession: &host.AgentSession{Kind: "id", Value: threadMain, Source: traexForegroundSource}}
