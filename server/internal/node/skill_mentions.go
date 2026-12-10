@@ -68,8 +68,8 @@ func (n *Node) skillCatalog(ctx context.Context, in skillCatalogRequest) (assist
 			return out, agentErr
 		}
 		switch agent {
-		case "codex":
-			entries, out.Complete, err = n.codexSkillCatalog(ctx, in)
+		case "codex", traexAgent:
+			entries, out.Complete, err = n.codexSkillCatalog(ctx, in, agent)
 		case "claude":
 			in.ConfigDir, err = n.assistantProfileSelection(ctx, in.SessionID, in.Launcher, in.ConfigDir, in.SessionID != "")
 			if err != nil {

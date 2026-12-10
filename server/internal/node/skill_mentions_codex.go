@@ -31,7 +31,7 @@ type codexSkillList struct {
 	} `json:"data"`
 }
 
-func (n *Node) codexSkillCatalog(ctx context.Context, in skillCatalogRequest) ([]assistantskills.Entry, bool, error) {
+func (n *Node) codexSkillCatalog(ctx context.Context, in skillCatalogRequest, agent ...string) ([]assistantskills.Entry, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var out codexSkillList
@@ -44,7 +44,7 @@ func (n *Node) codexSkillCatalog(ctx context.Context, in skillCatalogRequest) ([
 		if err := p.cx.call(ctx, "skills/list", params, &out); err != nil {
 			return nil, false, err
 		}
-	} else if err := n.probeCodexSkills(ctx, in.Launcher, cwd, params, &out); err != nil {
+	} else if err := n.probeCodexSkills(ctx, in.Launcher, cwd, params, &out, agent...); err != nil {
 		return nil, false, err
 	}
 	return n.codexSkillEntries(cwd, out)
@@ -88,14 +88,23 @@ func (n *Node) codexSkillEntries(cwd string, out codexSkillList) ([]assistantski
 
 // probeCodexSkills initializes the selected launcher's app-server without opening a thread or running a model.
 // This preserves wrapper CODEX_HOME/config/profile flags instead of guessing roots from the node's HOME.
-func (n *Node) probeCodexSkills(ctx context.Context, launcher, cwd string, params map[string]any, out *codexSkillList) error {
+func (n *Node) probeCodexSkills(ctx context.Context, launcher, cwd string, params map[string]any, out *codexSkillList, agent ...string) error {
 	shell, err := interactiveShell()
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, shell, shellFlag(shell), codexShell(n.launcherCommand(launcher)), "persona")
+	traex := len(agent) > 0 && agent[0] == traexAgent
+	command := codexShell(n.launcherCommand(launcher))
+	if traex {
+		command = n.launcherForScript(launcher) + " app-server --stdio"
+	}
+	cmd := exec.CommandContext(ctx, shell, shellFlag(shell), command, "persona")
 	if runtime.GOOS == "windows" {
-		cmd = shellCLICommand(ctx, shell, n.launcherCommand(launcher)+" app-server", nil)
+		command = n.launcherCommand(launcher) + " app-server"
+		if traex {
+			command += " --stdio"
+		}
+		cmd = shellCLICommand(ctx, shell, command, nil)
 	}
 	cmd.Dir, cmd.Env = cwd, os.Environ()
 	cmd.SysProcAttr = osproc.SessionGroupAttr()
@@ -125,13 +134,20 @@ func (n *Node) probeCodexSkills(ctx context.Context, launcher, cwd string, param
 		if err := encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
 			return err
 		}
+		var requestedID any = id
+		if traex {
+			requestedID = float64(id)
+		}
 		for reader.Scan() {
 			var reply struct {
-				ID     int             `json:"id"`
+				ID     any             `json:"id"`
 				Result json.RawMessage `json:"result"`
 				Error  json.RawMessage `json:"error"`
 			}
-			if json.Unmarshal(reader.Bytes(), &reply) != nil || reply.ID != id {
+			if json.Unmarshal(reader.Bytes(), &reply) != nil {
+				continue
+			}
+			if !sameJSONNumber(reply.ID, requestedID) {
 				continue
 			}
 			if len(reply.Error) != 0 && string(reply.Error) != "null" {
@@ -144,11 +160,15 @@ func (n *Node) probeCodexSkills(ctx context.Context, launcher, cwd string, param
 		}
 		return errors.New("runtime skill catalog connection ended")
 	}
-	if err := call(1, "initialize", map[string]any{"clientInfo": map[string]string{"name": "persona", "version": "1"},
-		"capabilities": map[string]any{"experimentalApi": true}}, nil); err != nil {
+	client := "persona"
+	if traex {
+		client = "traex-persona"
+	}
+	if err := call(1, "initialize", map[string]any{"clientInfo": map[string]any{"name": client, "title": "Persona", "version": "1"},
+		"capabilities": map[string]any{"experimentalApi": true, "requestAttestation": false}}, nil); err != nil {
 		return err
 	}
-	if err := encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": "initialized"}); err != nil {
+	if err := encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": "initialized", "params": map[string]any{}}); err != nil {
 		return err
 	}
 	root := filepath.Join(cwd, ".claude", "skills")
@@ -159,4 +179,16 @@ func (n *Node) probeCodexSkills(ctx context.Context, launcher, cwd string, param
 		}
 	}
 	return call(3, "skills/list", params, out)
+}
+
+func sameJSONNumber(value, want any) bool {
+	left, ok := value.(float64)
+	if !ok {
+		return false
+	}
+	right, ok := want.(float64)
+	if !ok {
+		return false
+	}
+	return left == right
 }

@@ -344,3 +344,28 @@ func TestCodexSkillCatalogToTypedTurnAndSteer(t *testing.T) {
 		t.Fatal("Codex selected a deleted instruction file")
 	}
 }
+
+func TestTraexSkillCatalogUsesItsAppServer(t *testing.T) {
+	probedLaunchers(t, map[string]string{traexAgent: traexAgent})
+	n := codexTestNode(t)
+	withFakeHub(t, n)
+	cwd, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, c, f := newFakeCodex(t, n, cwd)
+	p.agent, p.launcher = traexAgent, traexAgent
+	p.id, c.threadID = testThread, testThread
+	n.procs[testThread] = p
+	file := filepath.Join(cwd, ".agents", "skills", "review", "SKILL.md")
+	writeFile(t, file, "---\nname: review\ndescription: Review\n---\nInstructions\n")
+	f.results["skills/list"] = map[string]any{"data": []any{map[string]any{"cwd": cwd, "skills": []any{
+		map[string]any{"name": "review", "description": "Review", "path": file, "scope": "repo", "enabled": true},
+	}, "errors": []any{}}}}
+	catalog, err := n.skillCatalog(context.Background(), skillCatalogRequest{
+		Owner: "helper-a", Machine: n.machineID, SessionID: testThread, Cwd: cwd, Launcher: traexAgent,
+	})
+	if err != nil || !catalog.Complete || len(catalog.Skills) != 1 || catalog.Skills[0].Name != "review" {
+		t.Fatalf("TRAE catalog: %+v %v", catalog, err)
+	}
+}
