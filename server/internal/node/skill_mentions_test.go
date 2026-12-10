@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -424,5 +425,56 @@ done
 	}
 	if string(got) != "1\nunset\n" {
 		t.Fatalf("TRAE app-server environment = %q, want assistant identity and no Persona ZDOTDIR", got)
+	}
+}
+
+func TestCodexSkillCatalogProbeMatchesIntegerResponseIDs(t *testing.T) {
+	if _, err := exec.LookPath("zsh"); err != nil {
+		t.Skip("no zsh")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/zsh")
+	t.Setenv("ZDOTDIR", home)
+	t.Setenv("PATH", filepath.Join(home, "bin")+":/usr/bin:/bin")
+	n := codexTestNode(t)
+	cwd, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill := filepath.Join(cwd, ".agents", "skills", "review", "SKILL.md")
+	writeFile(t, skill, "---\nname: review\ndescription: Review\n---\nInstructions\n")
+	result, err := json.Marshal(map[string]any{"data": []any{map[string]any{"cwd": cwd, "skills": []any{
+		map[string]any{"name": "review", "description": "Review", "path": skill, "scope": "repo", "enabled": true},
+	}, "errors": []any{}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(home, "bin", "codex"), `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"id":1'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}' ;;
+    *'"id":3'*) printf '%s\n' `+shellQuote(`{"jsonrpc":"2.0","id":3,"result":`+string(result)+`}`)+` ;;
+  esac
+done
+`)
+	if err := os.Chmod(filepath.Join(home, "bin", "codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var out codexSkillList
+	if err := n.probeCodexSkills(t.Context(), "codex", cwd,
+		map[string]any{"cwds": []string{cwd}, "forceReload": true}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Data) != 1 || !slices.ContainsFunc(out.Data[0].Skills, func(skill struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Path        string `json:"path"`
+		Scope       string `json:"scope"`
+		Enabled     bool   `json:"enabled"`
+	}) bool {
+		return skill.Name == "review"
+	}) {
+		t.Fatalf("Codex catalog probe = %+v", out)
 	}
 }

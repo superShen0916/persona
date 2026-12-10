@@ -142,10 +142,6 @@ func (n *Node) probeCodexSkills(ctx context.Context, launcher, cwd string, param
 		if err := encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
 			return err
 		}
-		var requestedID any = id
-		if traex {
-			requestedID = float64(id)
-		}
 		for reader.Scan() {
 			var reply struct {
 				ID     any             `json:"id"`
@@ -155,7 +151,7 @@ func (n *Node) probeCodexSkills(ctx context.Context, launcher, cwd string, param
 			if json.Unmarshal(reader.Bytes(), &reply) != nil {
 				continue
 			}
-			if !sameJSONNumber(reply.ID, requestedID) {
+			if !sameJSONNumber(reply.ID, id) {
 				continue
 			}
 			if len(reply.Error) != 0 && string(reply.Error) != "null" {
@@ -189,14 +185,14 @@ func (n *Node) probeCodexSkills(ctx context.Context, launcher, cwd string, param
 	return call(3, "skills/list", params, out)
 }
 
-func sameJSONNumber(value, want any) bool {
-	left, ok := value.(float64)
-	if !ok {
+func sameJSONNumber(value any, want int) bool {
+	switch n := value.(type) {
+	case float64:
+		return n == float64(want)
+	case json.Number:
+		got, err := n.Int64()
+		return err == nil && got == int64(want)
+	default:
 		return false
 	}
-	right, ok := want.(float64)
-	if !ok {
-		return false
-	}
-	return left == right
 }
